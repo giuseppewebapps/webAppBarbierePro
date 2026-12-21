@@ -287,3 +287,102 @@ test('un blocco senza orari viene rifiutato', async function () {
   const db = testEnv.authenticatedContext(CUSTOMER).firestore();
   await assertFails(setDoc(doc(db, 'salons/tenantA/busyBlocks/incompleto'), { staffId: null, nominalMinutes: 30 }));
 });
+
+// ---------------- blacklist: blocco prenotazioni per telefono / uid ----------------
+async function seedDocs(fn) {
+  await testEnv.withSecurityRulesDisabled(async function (ctx) { await fn(ctx.firestore()); });
+}
+
+async function seedUser(uid, extra) {
+  await seedDocs(function (db) {
+    return setDoc(doc(db, 'users/' + uid), Object.assign({ uid: uid, email: uid + '@t.it', role: 'customer', displayName: uid }, extra || {}));
+  });
+}
+
+async function blockPhone(key, tenant) {
+  await seedDocs(function (db) {
+    return setDoc(doc(db, 'salons/' + (tenant || 'tenantA') + '/blacklist/' + key), { phone: key, createdAt: now });
+  });
+}
+
+test('blacklist: un cliente il cui telefono e bloccato NON puo prenotare (anche con formato diverso)', async function () {
+  await seedUser('bl-1', { phoneNumber: '+39 333 777 0001' });
+  await blockPhone('3337770001');
+  const db = testEnv.authenticatedContext('bl-1').firestore();
+  await assertFails(setDoc(doc(db, 'salons/tenantA/appointments/bl-app-1'), appointment({ customerId: 'bl-1' })));
+});
+
+test('blacklist: un NUOVO account con lo stesso numero (email diversa) resta bloccato', async function () {
+  await seedUser('bl-2', { phoneNumber: '393337770001', email: 'nuova-email@t.it' });
+  const db = testEnv.authenticatedContext('bl-2').firestore();
+  await assertFails(setDoc(doc(db, 'salons/tenantA/appointments/bl-app-2'), appointment({ customerId: 'bl-2' })));
+});
+
+test('blacklist: il blocco per uid regge anche se il numero viene cambiato', async function () {
+  await seedUser('bl-3', { phoneNumber: '+393339990000' });
+  await seedDocs(function (db) { return setDoc(doc(db, 'salons/tenantA/blockedUids/bl-3'), { createdAt: now }); });
+  const db = testEnv.authenticatedContext('bl-3').firestore();
+  await assertFails(setDoc(doc(db, 'salons/tenantA/appointments/bl-app-3'), appointment({ customerId: 'bl-3' })));
+});
+
+test('blacklist: prenotare "per un amico" con il numero bloccato e negato', async function () {
+  await seedUser('bl-4', { phoneNumber: '+393338880000' });
+  const db = testEnv.authenticatedContext('bl-4').firestore();
+  const perAmico = appointment({ customerId: 'bl-4', isForFriend: true, friendDetails: { firstName: 'A', lastName: 'B', phone: '3337770001', email: 'x@x.it' } });
+  await assertFails(setDoc(doc(db, 'salons/tenantA/appointments/bl-app-4'), perAmico));
+  const amicoPulito = appointment({ customerId: 'bl-4', isForFriend: true, friendDetails: { firstName: 'A', lastName: 'B', phone: '3336660000', email: 'x@x.it' } });
+  await assertSucceeds(setDoc(doc(db, 'salons/tenantA/appointments/bl-app-4b'), amicoPulito));
+});
+
+test('blacklist: i clienti normali NON sono toccati (con telefono, senza telefono, senza profilo)', async function () {
+  await seedUser('ok-1', { phoneNumber: '+393335550001' });
+  await seedUser('ok-2', {});
+  const db1 = testEnv.authenticatedContext('ok-1').firestore();
+  const db2 = testEnv.authenticatedContext('ok-2').firestore();
+  const db3 = testEnv.authenticatedContext('ok-3-senza-profilo').firestore();
+  await assertSucceeds(setDoc(doc(db1, 'salons/tenantA/appointments/ok-app-1'), appointment({ customerId: 'ok-1' })));
+  await assertSucceeds(setDoc(doc(db2, 'salons/tenantA/appointments/ok-app-2'), appointment({ customerId: 'ok-2' })));
+  await assertSucceeds(setDoc(doc(db3, 'salons/tenantA/appointments/ok-app-3'), appointment({ customerId: 'ok-3-senza-profilo' })));
+});
+
+test('blacklist: il blocco vale solo nel salone in cui e stato fatto', async function () {
+  await seedUser('bl-5', { phoneNumber: '+393337770001' });
+  const db = testEnv.authenticatedContext('bl-5').firestore();
+  await assertFails(setDoc(doc(db, 'salons/tenantA/appointments/bl-app-5'), appointment({ customerId: 'bl-5' })));
+  await assertSucceeds(setDoc(doc(db, 'salons/tenantB/appointments/bl-app-5'), appointment({ customerId: 'bl-5' })));
+});
+
+test('blacklist: un cliente bloccato puo cancellare ma NON riattivare un appuntamento', async function () {
+  await seedUser('bl-6', { phoneNumber: '+393337770001' });
+  await seedDocs(async function (db) {
+    await setDoc(doc(db, 'salons/tenantA/appointments/bl-act'), appointment({ customerId: 'bl-6' }));
+    await setDoc(doc(db, 'salons/tenantA/appointments/bl-canc'), appointment({ customerId: 'bl-6', status: 'cancelled' }));
+  });
+  const db = testEnv.authenticatedContext('bl-6').firestore();
+  await assertSucceeds(updateDoc(doc(db, 'salons/tenantA/appointments/bl-act'), { status: 'cancelled', cancelledAt: now, cancelledBy: 'customer' }));
+  await assertFails(updateDoc(doc(db, 'salons/tenantA/appointments/bl-canc'), { status: 'booked' }));
+});
+
+test('blacklist: lo staff puo inserire a mano un appuntamento anche per un numero bloccato (decide il titolare)', async function () {
+  const db = testEnv.authenticatedContext(STAFF_A).firestore();
+  await assertSucceeds(setDoc(doc(db, 'salons/tenantA/appointments/bl-manual'), appointment({ customerId: 'manual_entry', isManual: true, customer: { displayName: 'X', phoneNumber: '+393337770001' } })));
+});
+
+test('blacklist: lo staff gestisce blacklist e blockedUids, i clienti NON li leggono ne li scrivono', async function () {
+  const staff = testEnv.authenticatedContext(STAFF_A).firestore();
+  await assertSucceeds(setDoc(doc(staff, 'salons/tenantA/blacklist/3330001111'), { phone: '3330001111', createdAt: now }));
+  await assertSucceeds(getDoc(doc(staff, 'salons/tenantA/blacklist/3330001111')));
+  await assertSucceeds(setDoc(doc(staff, 'salons/tenantA/blockedUids/u-x'), { createdAt: now }));
+  await assertSucceeds(getDocs(collection(staff, 'salons/tenantA/blacklist')));
+  await assertSucceeds(deleteDoc(doc(staff, 'salons/tenantA/blacklist/3330001111')));
+
+  const cliente = testEnv.authenticatedContext(CUSTOMER).firestore();
+  await assertFails(getDoc(doc(cliente, 'salons/tenantA/blacklist/3337770001')));
+  await assertFails(getDocs(collection(cliente, 'salons/tenantA/blacklist')));
+  await assertFails(setDoc(doc(cliente, 'salons/tenantA/blacklist/3330009999'), { phone: '3330009999' }));
+  await assertFails(getDoc(doc(cliente, 'salons/tenantA/blockedUids/u-x')));
+  await assertFails(setDoc(doc(cliente, 'salons/tenantA/blockedUids/' + CUSTOMER), { createdAt: now }));
+
+  const altroSalone = testEnv.authenticatedContext(STAFF_B).firestore();
+  await assertFails(setDoc(doc(altroSalone, 'salons/tenantA/blacklist/3330002222'), { phone: '3330002222' }));
+});

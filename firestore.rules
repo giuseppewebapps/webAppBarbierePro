@@ -80,6 +80,45 @@ service cloud.firestore {
         return !('staffId' in data) || data.staffId == null || isTenantStaff(data.staffId);
       }
 
+      // ==========================================
+      // BLACKLIST (blocco prenotazioni per numero di telefono)
+      // ==========================================
+      // Chiave = ultime 10 cifre del numero (stessa normalizzazione di contacts e del client):
+      // '+39 333 111 2222', '393331112222' e '3331112222' danno tutte '3331112222'.
+      // Ogni funzione e DIFENSIVA: con dati mancanti o di tipo strano restituisce '' / false
+      // invece di andare in errore (un errore di valutazione negherebbe la prenotazione).
+      function phoneDigits(raw) {
+        return raw is string ? raw.replace('[^0-9]', '') : '';
+      }
+
+      // Stessa logica di contacts / ManualBookingModal: via il prefisso 39 se il numero e
+      // piu lungo di 10 cifre, poi al massimo le ultime 10.
+      function phoneKey(raw) {
+        let d = phoneDigits(raw);
+        let n = (d.size() > 10 && d[0:2] == '39') ? d[2:d.size()] : d;
+        return n.size() > 10 ? n[n.size() - 10:n.size()] : n;
+      }
+
+      function isBlockedPhoneKey(key) {
+        return key != '' && exists(/databases/$(database)/documents/salons/$(tenantId)/blacklist/$(key));
+      }
+
+      // Telefono salvato nel profilo dell'utente ('' se profilo o campo assenti)
+      function profilePhoneKey(uid) {
+        return exists(/databases/$(database)/documents/users/$(uid))
+               ? phoneKey(get(/databases/$(database)/documents/users/$(uid)).data.get('phoneNumber', ''))
+               : '';
+      }
+
+      // Vero se chi prenota e bloccato: per uid, per telefono del profilo
+      // (copre anche un nuovo account con lo stesso numero) o per telefono dell'amico.
+      function isBlockedBooking(uid, data) {
+        return exists(/databases/$(database)/documents/salons/$(tenantId)/blockedUids/$(uid))
+               || isBlockedPhoneKey(profilePhoneKey(uid))
+               || (data.get('friendDetails', null) is map
+                   && isBlockedPhoneKey(phoneKey(data.friendDetails.get('phone', ''))));
+      }
+
       match /settings/{settingId} {
         allow read: if true; // I clienti leggono gli orari per prenotare
         allow write: if isSalonStaff();
@@ -101,15 +140,18 @@ service cloud.firestore {
                       && (
                         isSalonStaff() ||
                         (request.resource.data.customerId == request.auth.uid
-                         && request.resource.data.status == 'booked')
+                         && request.resource.data.status == 'booked'
+                          && !isBlockedBooking(request.auth.uid, request.resource.data))
                       );
 
         allow update: if isAuthenticated() && (
           isSalonStaff() ||
           // Il cliente puo cancellare o spostare SOLO il proprio appuntamento:
-          // servizi e importi restano intoccabili.
+          // servizi e importi restano intoccabili. Un cliente in blacklist puo solo
+          // cancellare: non puo riattivare ne spostare un appuntamento.
           (resource.data.customerId == request.auth.uid
            && request.resource.data.customerId == request.auth.uid
+           && (request.resource.data.status != 'booked' || !isBlockedBooking(request.auth.uid, request.resource.data))
            && validStaffId(request.resource.data)
            && request.resource.data.diff(resource.data).affectedKeys()
               .hasOnly(['status', 'startTime', 'endTime', 'updatedAt', 'cancelledAt', 'cancelledBy', 'staffId'])) ||
@@ -143,6 +185,9 @@ service cloud.firestore {
       // Contiene SOLO staffId + orari: nessun nome, telefono, email o importo.
       // Permette al cliente di calcolare gli slot liberi senza leggere
       // `appointments` (che contiene i dati personali dei clienti).
+      // NOTA: questo blocco e IDENTICO a quello gia pubblicato in produzione.
+      // Va tenuto qui perche rulesDeploy.cjs pubblica il file locale: senza,
+      // il deploy lo rimuoverebbe dalla produzione.
       // ==========================================
       function isValidBusyBlock(data) {
         return data.keys().hasAll(['staffId', 'start', 'end'])
@@ -189,6 +234,17 @@ service cloud.firestore {
       match /staff/{staffId} {
         allow read: if isAuthenticated();
         allow write: if false; // Solo Admin
+      }
+
+      // Blacklist: SOLO lo staff del salone la legge e la scrive (i clienti non devono
+      // poter sapere ne se ne perche sono bloccati). Il gate "solo titolare" e nella UI.
+      match /blacklist/{phoneKeyId} {
+        allow read, write: if isSalonStaff();
+      }
+
+      // Indice per uid: tiene il blocco anche se l'utente cambia numero di telefono.
+      match /blockedUids/{blockedUid} {
+        allow read, write: if isSalonStaff();
       }
     }
 
