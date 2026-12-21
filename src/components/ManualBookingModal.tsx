@@ -13,6 +13,7 @@ import { Appointment, SpecialDay, TimeRange, StaffProfile } from '../types';
 import { calculateMultiStaffSlots, Shift as SlotShift } from '../utils/slotEngine';
 import { generateWhatsAppLink } from '../utils/whatsapp';
 import { logSystemError } from '../utils/logger';
+import { isPhoneBlacklisted } from '../utils/blacklist';
 
 interface ManualBookingModalProps {
   onClose: () => void;
@@ -250,6 +251,12 @@ export default function ManualBookingModal({ onClose, onSuccess }: ManualBooking
     const rawPhone = phone.replace(/\D/g, '');
     const purePhone = rawPhone.length > 10 && rawPhone.startsWith('39') ? rawPhone.substring(2) : rawPhone.slice(-10);
     if (purePhone.length < 9) return alert("Telefono non valido.");
+
+    // Blacklist: il titolare decide. Se il numero e bloccato chiediamo conferma esplicita.
+    if (await isPhoneBlacklisted(tenantId, purePhone)) {
+      const proceed = window.confirm("Questo numero è nella BLACKLIST del salone. Vuoi inserire comunque l'appuntamento?");
+      if (!proceed) return;
+    }
 
     setLoading(true);
     const totalAmount = selectedServices.reduce((acc, s) => acc + s.price, 0);

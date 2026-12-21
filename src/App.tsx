@@ -31,6 +31,7 @@ import BarberDashboard from './components/BarberDashboard';
 import CustomerBooking from './components/CustomerBooking';
 import { LogOut, Scissors, Plus, Clock as ClockIcon, Phone } from 'lucide-react';
 import NotificationBell from './components/NotificationBell';
+import BlacklistButton from './components/BlacklistButton';
 import { autoLinkAppointments } from './utils/appointmentLinker';
 import { logSystemError } from './utils/logger';
 import { getTenantId } from './utils/tenantResolver';
@@ -537,6 +538,8 @@ export default function App() {
                             Manutenzione orari
                           </div>
                         </div>
+
+                        <BlacklistButton />
                       </>
                     )}
 
