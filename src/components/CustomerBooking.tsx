@@ -15,6 +15,7 @@ import {
 import { db, auth } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { notifySystemByEmail } from '../utils/emailNotifier';
+import { isBookingRejectedByRules } from '../utils/blacklist';
 import { useSalonSettings } from '../hooks/useSalonSettings';
 import { 
   format, 
@@ -924,6 +925,13 @@ export default function CustomerBooking({
       }, 5000);
 
     } catch (error) {
+      // Cliente in blacklist (o altro rifiuto delle regole): messaggio GENERICO, volutamente
+      // senza dire il motivo. Non rilanciamo l'errore e non lo segnaliamo nei system_logs,
+      // cosi un tentativo bloccato non sporca il cruscotto (checkLogs).
+      if (isBookingRejectedByRules(error)) {
+        alert("Non è stato possibile completare la prenotazione online. Contatta direttamente il salone.");
+        return;
+      }
       if (error instanceof Error && error.message.includes('appointments')) {
         throw error;
       }

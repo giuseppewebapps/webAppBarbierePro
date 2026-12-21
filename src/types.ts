@@ -95,6 +95,17 @@ export interface RescheduleProposal {
   createdAt: any;
 }
 
+// Blacklist del salone: salons/{tenantId}/blacklist/{phoneKey}, id = ultime 10 cifre del telefono
+export interface BlacklistEntry {
+  id: string;            // chiave telefono (10 cifre)
+  phone: string;
+  displayName?: string;
+  reason?: string;
+  uids?: string[];       // account noti di questa persona (blocco anche se cambia numero)
+  createdAt?: any;       // Timestamp
+  createdBy?: string;    // uid del titolare
+}
+
 export interface CountryCode {
   code: string;
   name: string;

@@ -5,6 +5,7 @@ import MonoBarberDashboard from './MonoBarberDashboard';
 import MultiBarberDashboard from './MultiBarberDashboard';
 import ManualBookingModal from './ManualBookingModal';
 import ScheduleMaintenanceModal from './ScheduleMaintenanceModal';
+import BlacklistModal from './BlacklistModal';
 
 interface BarberDashboardProps {
   selectedAppointmentId?: string | null;
@@ -19,17 +20,21 @@ export default function BarberDashboard(props: BarberDashboardProps) {
   // 🚀 STATO GLOBALE DEI MODALI DI SERVIZIO
   const [isManualBookingOpen, setIsManualBookingOpen] = useState(false);
   const [isScheduleMaintenanceOpen, setIsScheduleMaintenanceOpen] = useState(false);
+  const [isBlacklistOpen, setIsBlacklistOpen] = useState(false);
 
   useEffect(() => {
     const handleOpenManualBooking = () => setIsManualBookingOpen(true);
     const handleOpenScheduleMaintenance = () => setIsScheduleMaintenanceOpen(true);
+    const handleOpenBlacklist = () => setIsBlacklistOpen(true);
     
     window.addEventListener('open-manual-booking', handleOpenManualBooking);
     window.addEventListener('open-schedule-maintenance', handleOpenScheduleMaintenance);
+    window.addEventListener('open-blacklist', handleOpenBlacklist);
     
     return () => {
       window.removeEventListener('open-manual-booking', handleOpenManualBooking);
       window.removeEventListener('open-schedule-maintenance', handleOpenScheduleMaintenance);
+      window.removeEventListener('open-blacklist', handleOpenBlacklist);
     };
   }, []);
 
@@ -62,6 +67,10 @@ export default function BarberDashboard(props: BarberDashboardProps) {
         <ScheduleMaintenanceModal 
           onClose={() => setIsScheduleMaintenanceOpen(false)} 
         />
+      )}
+
+      {isBlacklistOpen && (
+        <BlacklistModal onClose={() => setIsBlacklistOpen(false)} />
       )}
     </>
   );
