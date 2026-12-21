@@ -421,6 +421,9 @@ export default function CustomerBooking({
         const found = activeProposals.find(p => p.id === selectedProposalIdFromNotification);
         if (found) {
           setSelectedProposal(found);
+          // Il dialogo della proposta vive nella scheda "Prenota": se il cliente arriva
+          // da una notifica mentre e su un'altra scheda (es. Appuntamenti) non si vedrebbe.
+          setActiveTab('booking');
           if (onProposalDialogClose) onProposalDialogClose();
         } else {
           const checkInactive = async () => {
