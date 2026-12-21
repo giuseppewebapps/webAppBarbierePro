@@ -15,6 +15,7 @@ import {
 import { db, auth } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { notifySystemByEmail } from '../utils/emailNotifier';
+import { syncBusyBlock, removeBusyBlock, fetchOccupancy } from '../utils/busyBlocks';
 import { isBookingRejectedByRules } from '../utils/blacklist';
 import { useSalonSettings } from '../hooks/useSalonSettings';
 import { 
@@ -248,14 +249,8 @@ export default function CustomerBooking({
         const windowStartMs = startOfDay(visibleDays[0]);
         const windowEndMs = endOfDay(visibleDays[visibleDays.length - 1]);
 
-        const q = query(
-          collection(db, 'salons', tenantId, 'appointments'),
-          where('startTime', '>=', Timestamp.fromDate(windowStartMs)),
-          where('startTime', '<=', Timestamp.fromDate(windowEndMs)),
-          where('status', '==', 'booked')
-        );
-        const snap = await getDocs(q);
-        const windowApps = snap.docs.map(doc => doc.data() as Appointment);
+        // Fase 1b: sorgente dell'occupazione scelta da READ_FROM_BUSY_BLOCKS (busyBlocks.ts)
+        const windowApps = await fetchOccupancy(tenantId, windowStartMs, windowEndMs);
 
         const mappedCatalog = salonSettings.services.map(s => ({
           id: s.id,
@@ -426,6 +421,9 @@ export default function CustomerBooking({
         const found = activeProposals.find(p => p.id === selectedProposalIdFromNotification);
         if (found) {
           setSelectedProposal(found);
+          // Il dialogo della proposta vive nella scheda "Prenota": se il cliente arriva
+          // da una notifica mentre e su un'altra scheda (es. Appuntamenti) non si vedrebbe.
+          setActiveTab('booking');
           if (onProposalDialogClose) onProposalDialogClose();
         } else {
           const checkInactive = async () => {
@@ -556,15 +554,8 @@ export default function CustomerBooking({
     const dateAvailableStaff = availableStaffForDate(dateString, staffMembers);
 
     try {
-      const q = query(
-        collection(db, 'salons', tenantId, 'appointments'),
-        where('startTime', '>=', Timestamp.fromDate(dayStart)),
-        where('startTime', '<=', Timestamp.fromDate(dayEnd))
-      );
-      const snapshot = await getDocs(q);
-      const dayAppointments = snapshot.docs
-        .map(doc => doc.data() as Appointment)
-        .filter(app => app.status === 'booked');
+      // Fase 1b: sorgente dell'occupazione scelta da READ_FROM_BUSY_BLOCKS (busyBlocks.ts)
+      const dayAppointments = await fetchOccupancy(tenantId, dayStart, dayEnd);
 
       const mappedCatalog = salonSettings.services.map(s => ({
         id: s.id,
@@ -697,14 +688,9 @@ export default function CustomerBooking({
     const dayEnd = endOfDay(selectedSlot);
 
    try {
-      const qDay = query(
-        collection(db, 'salons', tenantId, 'appointments'),
-        where('startTime', '>=', Timestamp.fromDate(dayStart)),
-        where('startTime', '<=', Timestamp.fromDate(dayEnd)),
-        where('status', '==', 'booked')
-      );
-      const daySnap = await getDocs(qDay);
-      const dayApps = daySnap.docs.map(d => d.data() as Appointment).sort((a, b) => a.startTime.toMillis() - b.startTime.toMillis());
+      // Fase 1b: sorgente dell'occupazione scelta da READ_FROM_BUSY_BLOCKS (busyBlocks.ts)
+      const dayApps = (await fetchOccupancy(tenantId, dayStart, dayEnd))
+        .sort((a: any, b: any) => a.startTime.toMillis() - b.startTime.toMillis());
 
       // 🚀 PROTEZIONE SOVRAPPOSIZIONI CON RE-CHECK MATRICIALE
       const mappedCatalog = salonSettings.services.map(s => ({
@@ -821,6 +807,8 @@ export default function CustomerBooking({
         const cancelledSnapshot = await getDocs(qCancelled);
         for (const d of cancelledSnapshot.docs) {
           await deleteDoc(doc(db, 'salons', tenantId, 'appointments', d.id));
+          // Fase 1b: senza appuntamento non c'e occupazione da dichiarare
+          await removeBusyBlock(tenantId, d.id);
         }
       } catch (err) {
         console.warn("Could not clean up cancelled appointments:", err);
@@ -870,6 +858,9 @@ export default function CustomerBooking({
       }
 
       const appointmentRef = await addDoc(collection(db, 'salons', tenantId, 'appointments'), appointmentData);
+
+      // Fase 1b: indice sanificato degli orari occupati (i clienti lo leggono per calcolare gli slot)
+      await syncBusyBlock(tenantId, appointmentRef.id, appointmentData);
       
       // Notifiche
       try {
@@ -967,6 +958,9 @@ export default function CustomerBooking({
         cancelledBy: 'customer'
       });
 
+      // Fase 1b: l'appuntamento cancellato non occupa piu l'agenda
+      await removeBusyBlock(tenantId, app.id!);
+
       const barberSnapshot = await getDocs(query(collection(db, 'salons', tenantId, 'staff'), where('active', '==', true)));
       
       for (const barberDoc of barberSnapshot.docs) {
@@ -1049,21 +1043,19 @@ export default function CustomerBooking({
         // Barbiere di destinazione: quello del buco se proposto, altrimenti quello originario
         const targetStaffId = currentTarget.proposedStaffId || myApp.staffId || undefined;
 
-        const conflictQuery = query(
-          collection(db, 'salons', tenantId, 'appointments'),
-          where('status', '==', 'booked'),
-          where('startTime', '<', Timestamp.fromDate(newEndTime)),
-          where('endTime', '>', Timestamp.fromDate(newStartTime))
-        );
-        const conflictSnap = await getDocs(conflictQuery);
-        // Filtra considerando la colonna del barbiere target (il buco scelto dal barbiere)
-        const realConflicts = conflictSnap.docs.filter(d => {
-          if (d.id === currentTarget.appointmentId) return false;
-          const conflictApp = d.data() as Appointment;
+        // Fase 1b: conflitti calcolati sull'indice sanificato.
+        // Finestra a ritroso di 12h per non perdere un appuntamento iniziato prima.
+        const windowFrom = new Date(newStartTime.getTime() - 12 * 3600 * 1000);
+        const conflictBlocks = await fetchOccupancy(tenantId, windowFrom, newEndTime);
+        const realConflicts = conflictBlocks.filter((b: any) => {
+          if (b.id === currentTarget.appointmentId) return false;
+          const bStart = b.startTime.toDate().getTime();
+          const bEnd = b.endTime.toDate().getTime();
+          if (!(bStart < newEndTime.getTime() && bEnd > newStartTime.getTime())) return false;
           // Senza barbiere target noto (dataset legacy): blocco solo se anche il sovrapposto è senza staffId
-          if (!targetStaffId) return !conflictApp.staffId;
+          if (!targetStaffId) return !b.staffId;
           // Con barbiere target noto: conflitto SOLO se è proprio la colonna del barbiere di destinazione
-          return !!conflictApp.staffId && conflictApp.staffId === targetStaffId;
+          return !!b.staffId && b.staffId === targetStaffId;
         });
         
         if (realConflicts.length > 0) {
@@ -1093,9 +1085,20 @@ export default function CustomerBooking({
         }
         await updateDoc(doc(db, 'salons', tenantId, 'appointments', currentTarget.appointmentId), updatePayload);
 
+        // Fase 1b: il blocco di occupazione si sposta insieme all'appuntamento
+        await syncBusyBlock(tenantId, currentTarget.appointmentId, {
+          staffId: updatePayload.staffId || myApp?.staffId || null,
+          startTime: updatePayload.startTime,
+          endTime: updatePayload.endTime,
+          services: myApp?.services,
+          status: 'booked',
+        });
+
         if (freshProposal.gapAppointmentId) {
           try {
             await deleteDoc(doc(db, 'salons', tenantId, 'appointments', freshProposal.gapAppointmentId));
+            // Fase 1b: anche il buco consumato non deve restare appuntato sull'agenda
+            await removeBusyBlock(tenantId, freshProposal.gapAppointmentId);
           } catch (e) {
             console.warn("Gap appointment delete skipped:", e);
           }

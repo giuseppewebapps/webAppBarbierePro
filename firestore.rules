@@ -185,9 +185,9 @@ service cloud.firestore {
       // Contiene SOLO staffId + orari: nessun nome, telefono, email o importo.
       // Permette al cliente di calcolare gli slot liberi senza leggere
       // `appointments` (che contiene i dati personali dei clienti).
-      // NOTA: questo blocco e IDENTICO a quello gia pubblicato in produzione
-      // (branch feature/fase1b-busyblocks). Va tenuto qui perche rulesDeploy.cjs
-      // pubblica il file locale: senza, il deploy lo rimuoverebbe dalla produzione.
+      // NOTA: questo blocco e IDENTICO a quello gia pubblicato in produzione.
+      // Va tenuto qui perche rulesDeploy.cjs pubblica il file locale: senza,
+      // il deploy lo rimuoverebbe dalla produzione.
       // ==========================================
       function isValidBusyBlock(data) {
         return data.keys().hasAll(['staffId', 'start', 'end'])
