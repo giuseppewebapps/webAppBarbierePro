@@ -105,6 +105,39 @@ function toEngineRange(id: string, data: any) {
 }
 
 /**
+ * INTERRUTTORE DI SICUREZZA (Fase 1b).
+ *
+ * `false` = il cliente calcola gli slot leggendo `appointments`, come prima della Fase 1b.
+ * `true`  = li calcola leggendo `busyBlocks` (nessun dato personale).
+ *
+ * La scrittura dei blocchi (dual-write) e SEMPRE attiva: questo flag cambia solo da dove si
+ * LEGGE. Va acceso (true) solo dopo aver rilanciato backfill + `checkBusyBlocks.cjs` e visto
+ * PRONTO sul salone: un blocco mancante farebbe apparire libero un orario occupato.
+ * Tornare indietro = rimettere `false` e fare deploy: i dati non vengono toccati.
+ */
+export const READ_FROM_BUSY_BLOCKS = false;
+
+/**
+ * Occupazione dell'agenda in un intervallo, nel formato atteso dal motore slot.
+ * Sceglie la sorgente in base a READ_FROM_BUSY_BLOCKS.
+ */
+export async function fetchOccupancy(tenantId: string, from: Date, to: Date): Promise<any[]> {
+  if (READ_FROM_BUSY_BLOCKS) return fetchBusyBlocks(tenantId, from, to);
+
+  // Percorso storico: stessa query di prima della Fase 1b (appuntamenti prenotati nell'intervallo).
+  // Il filtro su status e fatto lato client per non richiedere un indice composito.
+  const q = query(
+    collection(db, 'salons', tenantId, 'appointments'),
+    where('startTime', '>=', Timestamp.fromDate(from)),
+    where('startTime', '<=', Timestamp.fromDate(to))
+  );
+  const snap = await getDocs(q);
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as any) }))
+    .filter((a: any) => a.status === 'booked');
+}
+
+/**
  * Blocchi di occupazione compresi in un intervallo, gia pronti per il motore slot.
  * Query a campo singolo su `start` (indice automatico, nessun indice composito).
  */

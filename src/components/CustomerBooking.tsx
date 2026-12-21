@@ -15,7 +15,7 @@ import {
 import { db, auth } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { notifySystemByEmail } from '../utils/emailNotifier';
-import { syncBusyBlock, removeBusyBlock, fetchBusyBlocks } from '../utils/busyBlocks';
+import { syncBusyBlock, removeBusyBlock, fetchOccupancy } from '../utils/busyBlocks';
 import { isBookingRejectedByRules } from '../utils/blacklist';
 import { useSalonSettings } from '../hooks/useSalonSettings';
 import { 
@@ -249,8 +249,8 @@ export default function CustomerBooking({
         const windowStartMs = startOfDay(visibleDays[0]);
         const windowEndMs = endOfDay(visibleDays[visibleDays.length - 1]);
 
-        // Fase 1b: l'occupazione arriva dall'indice sanificato (nessun dato personale)
-        const windowApps = await fetchBusyBlocks(tenantId, windowStartMs, windowEndMs);
+        // Fase 1b: sorgente dell'occupazione scelta da READ_FROM_BUSY_BLOCKS (busyBlocks.ts)
+        const windowApps = await fetchOccupancy(tenantId, windowStartMs, windowEndMs);
 
         const mappedCatalog = salonSettings.services.map(s => ({
           id: s.id,
@@ -554,8 +554,8 @@ export default function CustomerBooking({
     const dateAvailableStaff = availableStaffForDate(dateString, staffMembers);
 
     try {
-      // Fase 1b: occupazione dall'indice sanificato (i blocchi esistono solo per appuntamenti attivi)
-      const dayAppointments = await fetchBusyBlocks(tenantId, dayStart, dayEnd);
+      // Fase 1b: sorgente dell'occupazione scelta da READ_FROM_BUSY_BLOCKS (busyBlocks.ts)
+      const dayAppointments = await fetchOccupancy(tenantId, dayStart, dayEnd);
 
       const mappedCatalog = salonSettings.services.map(s => ({
         id: s.id,
@@ -688,8 +688,8 @@ export default function CustomerBooking({
     const dayEnd = endOfDay(selectedSlot);
 
    try {
-      // Fase 1b: occupazione dall'indice sanificato
-      const dayApps = (await fetchBusyBlocks(tenantId, dayStart, dayEnd))
+      // Fase 1b: sorgente dell'occupazione scelta da READ_FROM_BUSY_BLOCKS (busyBlocks.ts)
+      const dayApps = (await fetchOccupancy(tenantId, dayStart, dayEnd))
         .sort((a: any, b: any) => a.startTime.toMillis() - b.startTime.toMillis());
 
       // 🚀 PROTEZIONE SOVRAPPOSIZIONI CON RE-CHECK MATRICIALE
@@ -1046,7 +1046,7 @@ export default function CustomerBooking({
         // Fase 1b: conflitti calcolati sull'indice sanificato.
         // Finestra a ritroso di 12h per non perdere un appuntamento iniziato prima.
         const windowFrom = new Date(newStartTime.getTime() - 12 * 3600 * 1000);
-        const conflictBlocks = await fetchBusyBlocks(tenantId, windowFrom, newEndTime);
+        const conflictBlocks = await fetchOccupancy(tenantId, windowFrom, newEndTime);
         const realConflicts = conflictBlocks.filter((b: any) => {
           if (b.id === currentTarget.appointmentId) return false;
           const bStart = b.startTime.toDate().getTime();
