@@ -115,7 +115,7 @@ function toEngineRange(id: string, data: any) {
  * PRONTO sul salone: un blocco mancante farebbe apparire libero un orario occupato.
  * Tornare indietro = rimettere `false` e fare deploy: i dati non vengono toccati.
  */
-export const READ_FROM_BUSY_BLOCKS = false;
+export const READ_FROM_BUSY_BLOCKS = true;
 
 /**
  * Occupazione dell'agenda in un intervallo, nel formato atteso dal motore slot.
